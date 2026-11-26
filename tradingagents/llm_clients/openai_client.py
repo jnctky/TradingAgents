@@ -37,43 +37,56 @@ class NormalizedChatOpenAI(ChatOpenAI):
     """
 
     def invoke(self, input, config=None, **kwargs):
-        return normalize_content(super().invoke(input, config, **kwargs))
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        """LLM-call tracing: every call logs start, size, and duration.
+        """LLM-call tracing for BOTH streaming and non-streaming paths.
 
         Rationale (2026-11-19): two consecutive SNDK pre runs stalled 60+
         minutes right after data prefetch with zero output — no way to tell
         WHICH call hung. This trace makes every call's wall time visible in
-        daily.log / the test log, so a stall is attributable to a single
-        (model, prompt-size) pair instead of "the LLM phase".
+        daily.log, so a stall is attributable to a single (model, prompt-size)
+        pair instead of "the LLM phase".
+
+        Moved from ``_generate`` to ``invoke`` on 2026-11-26: responses are now
+        streamed, which bypasses ``_generate`` entirely. Tracing at ``invoke``
+        covers both transports with one record per call (no duplicates).
         """
         import json as _json
         import time as _time
 
-        t0 = _time.time()
-        chars = sum(len(str(getattr(m, "content", "") or "")) for m in messages)
-        tools = bool(kwargs.get("tools") or kwargs.get("bound_tools") or getattr(self, "bound_tools", None))
+        messages = _input_to_messages(input)
+        if messages:
+            chars = sum(len(str(getattr(m, "content", "") or "")) for m in messages)
+            n_msgs = len(messages)
+        else:
+            # Runnable pipelines (with_structured_output, prompt | model) may
+            # pass a plain string/dict that BaseChatModel converts internally.
+            # Keep a useful size hint instead of logging a meaningless zero.
+            raw = input if isinstance(input, str) else str(input)
+            chars = len(raw)
+            n_msgs = 1
+        tools = bool(kwargs.get("tools") or getattr(self, "bound_tools", None))
         start_line = {
-            "event": "start", "model": self.model_name, "n_msgs": len(messages),
+            "event": "start", "model": self.model_name, "n_msgs": n_msgs,
             "prompt_chars": chars, "tools_bound": bool(tools),
             "ts": _time.strftime("%H:%M:%S"),
         }
         print(f"[llm-call] {_json.dumps(start_line, ensure_ascii=False)}", flush=True)
+        t0 = _time.time()
         try:
-            result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+            result = normalize_content(super().invoke(input, config, **kwargs))
         except Exception as exc:
             fail_line = {"event": "fail", "model": self.model_name, "prompt_chars": chars,
                          "elapsed": round(_time.time() - t0, 1), "error": f"{type(exc).__name__}: {exc}"[:200],
                          "ts": _time.strftime("%H:%M:%S")}
             print(f"[llm-call] {_json.dumps(fail_line, ensure_ascii=False)}", flush=True)
             raise
-        dt = _time.time() - t0
-        usage = getattr(result, "llm_output", {}).get("token_usage", {}) or {}
+        usage = getattr(result, "usage_metadata", None) or {}
+        if not usage:
+            usage = (getattr(result, "response_metadata", None) or {}).get("token_usage") or {}
+        details = usage.get("output_token_details") or usage.get("completion_tokens_details") or {}
         done_line = {"event": "done", "model": self.model_name, "prompt_chars": chars,
-                     "elapsed": round(dt, 1),
-                     "out_tokens": usage.get("completion_tokens"),
-                     "reasoning": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+                     "elapsed": round(_time.time() - t0, 1),
+                     "out_tokens": usage.get("output_tokens") or usage.get("completion_tokens"),
+                     "reasoning": details.get("reasoning") or details.get("reasoning_tokens"),
                      "ts": _time.strftime("%H:%M:%S")}
         print(f"[llm-call] {_json.dumps(done_line, ensure_ascii=False)}", flush=True)
         return result
@@ -381,8 +394,15 @@ def _is_native_openai_base_url(base_url: str | None) -> bool:
 
 # Default per-request wall time for OpenAI-compatible providers. Empirically the
 # slowest legitimate ark call (32K-token cap, reasoning on) lands ~340s, and a
-# 12K-token generation ~126s. 420s covers those; anything longer is a stall and
-# should fail fast so the SDK retry (fresh connection) can take over.
+# 12K-token generation ~126s. 420s covers those; anything longer is a stall.
+#
+# 2026-11-26: non-streaming 420s reads + SDK retry (max_retries=4) produced
+# 750-1150s stalls on long reasoning calls. Streaming alone removes the
+# "zero bytes for the whole generation" failure mode, so the timeout is kept
+# at 420: an A/B trial at 200s MISFIT legitimate 300s+ reasoning calls and
+# caused a real `OpenAITimeoutError` -> batch exit=2. 11/20 max 303s, AMZN
+# 309s, AAPL 300.7s — all under 420. The fix is streaming + NO_PROXY +
+# max_retries=2, NOT a shorter timeout.
 _DEFAULT_REQUEST_TIMEOUT = 420
 
 
@@ -507,6 +527,51 @@ class OpenAIClient(BaseLLMClient):
                 llm_kwargs["http_client"] = _default_http_client()
             if "timeout" not in llm_kwargs:
                 llm_kwargs["timeout"] = _DEFAULT_REQUEST_TIMEOUT
+            # Stream chat completions. A non-streaming request returns no bytes
+            # until the whole (up to 32K-token) generation finishes; when a
+            # gateway silently half-closes such an idle connection, the call
+            # burns the full read timeout before the SDK retries with a fresh
+            # connection. With SSE the first byte arrives in <1s and `timeout`
+            # becomes the gap between chunks, so a stall fails in seconds while
+            # legitimate ~300s generations are never cut off. Verified against
+            # plain invoke / with_structured_output(function_calling) /
+            # bind_tools on ark deepseek-v4.1-flash (2026-11-26).
+            llm_kwargs.setdefault("streaming", True)
+
+            # Ark thinking effort — ONE five-step knob (2026-11-27).
+            #
+            # The OpenAlice cockpit owns the value: it lives in schedule.json,
+            # is written into every run's manifest (options.reasoningEffort),
+            # and is injected into the child environment by taChildEnv(). Both
+            # paths arrive here as TRADINGAGENTS_ARK_REASONING_EFFORT. When TA
+            # runs standalone, .env carries the same default ("high");
+            # load_dotenv uses override=False, so an injected value wins.
+            #
+            #   high (default) / medium / low / max -> reasoning_effort
+            #   none                               -> thinking: disabled
+            #
+            # `none` deliberately maps onto the *measured* "close thinking"
+            # switch (single-ticker A/B 2026-11-26: 27.04min -> 7.47min,
+            # reasoning 0, decision still valid), NOT an untested
+            # reasoning_effort="none" request. Ark's documented legal values
+            # are none/low/high/max and medium/xhigh fold into high on the
+            # gateway, so `medium` is offered as a UI value but is NOT a
+            # distinct intermediate tier. Whether the gateway itself changed
+            # vs 11/20 is NOT established — this is a config lever, not a
+            # proven root-cause fix.
+            #
+            # The old TRADINGAGENTS_ARK_THINKING=disabled switch is retired;
+            # `none` replaces it.
+            if self.provider == "ark":
+                _effort = (os.environ.get("TRADINGAGENTS_ARK_REASONING_EFFORT") or "").strip().lower()
+                if _effort not in ("none", "low", "medium", "high", "max"):
+                    _effort = "high"
+                _eb = dict(llm_kwargs.get("extra_body") or {})
+                if _effort == "none":
+                    _eb.setdefault("thinking", {"type": "disabled"})
+                else:
+                    _eb.setdefault("reasoning_effort", _effort)
+                llm_kwargs["extra_body"] = _eb
 
         # The subclass (provider quirks) comes from the registry spec.
         return chat_cls(**llm_kwargs)
