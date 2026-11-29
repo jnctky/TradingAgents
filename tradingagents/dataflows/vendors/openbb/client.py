@@ -22,6 +22,10 @@ from tradingagents.dataflows.errors import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "http://127.0.0.1:6900"
+# Local loopback must never be routed through the session proxy (10808 / 55xxx).
+# Pin it explicitly instead of relying on ambient NO_PROXY — same pattern as
+# tradingagents/dataflows/vendors/sidecar/client.py::_NO_PROXY.
+_NO_PROXY = {"http": None, "https": None}
 # Provider choice for every endpoint this vendor serves.  The local platform
 # ships the keyless providers; nasdaq covers US equities for prices,
 # fundamentals and news.
@@ -60,9 +64,11 @@ def get_json(path: str, what: str, params: dict[str, Any] | None = None,
         try:
             if json_body is not None:
                 resp = requests.post(url, json=json_body, timeout=TIMEOUT,
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json"},
+                                     proxies=_NO_PROXY)
             else:
-                resp = requests.get(url, params=params or {}, timeout=TIMEOUT)
+                resp = requests.get(url, params=params or {}, timeout=TIMEOUT,
+                                    proxies=_NO_PROXY)
         except requests.RequestException as exc:
             last_exc = exc
         else:

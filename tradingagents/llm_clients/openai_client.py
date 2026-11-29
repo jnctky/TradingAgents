@@ -538,6 +538,20 @@ class OpenAIClient(BaseLLMClient):
             # bind_tools on ark deepseek-v4.1-flash (2026-11-26).
             llm_kwargs.setdefault("streaming", True)
 
+            # Silence a *false* langchain-openai proxy warning (2026-11-27).
+            # With proxy env vars present, langchain-openai 1.7.2 logs
+            # "injected a custom httpx transport ... HTTP_PROXY/HTTPS_PROXY set
+            # in environment" whenever its computed socket options are non-empty.
+            # That message is wrong for us: we always pass our own http_client
+            # (see _default_http_client), so the library never builds or injects
+            # any transport and the request's route is entirely ours. An empty
+            # tuple is the library's documented "explicitly disabled" signal —
+            # _warn_if_proxy_env_shadowed() returns early on `not socket_options`
+            # and http_client still wins in base.py's client construction.
+            # Net effect: one misleading log line disappears; streaming,
+            # timeout, extra_body and the actual httpx client are unchanged.
+            llm_kwargs.setdefault("http_socket_options", ())
+
             # Ark thinking effort — ONE five-step knob (2026-11-27).
             #
             # The OpenAlice cockpit owns the value: it lives in schedule.json,

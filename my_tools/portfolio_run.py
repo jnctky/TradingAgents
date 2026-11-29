@@ -63,6 +63,43 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+
+def _scrub_host_proxy() -> None:
+    """清掉宿主注入的会话代理，让 .env 的精细分流成为唯一真源。
+
+    WorkBuddy / ServiceHub / IDE 会话会注入 ``127.0.0.1:55xxx`` / ``64xxx``
+    之类的临时代理。``tradingagents/__init__.py`` 用
+    ``load_dotenv(override=False)``，宿主键会静默胜出、覆盖 .env 的
+    「海外走 10808 / 国内与 Ark 直连」分流（2026-11-26 实测因此让
+    FRED/SEC/Nasdaq 数据饥饿、reasoning 翻倍）。OpenAlice 的 ``taChildEnv()``
+    只在 ``fire()`` 一条路径清了 8 个键；这里下沉到 TA 侧入口，让手动
+    ``run_daily.bat``、Windows 计划任务、``fire()`` 三条路径行为一致。
+
+    只按「值」删除会话代理，**保留 10808**；NO_PROXY 若不含 Ark 域名也删，
+    交给 .env 回填完整白名单。刻意不碰 ``TRADINGAGENTS_ARK_REASONING_EFFORT``
+    等驾驶舱注入的运行参数 —— 它们仍由 ``override=False`` 保护。
+    """
+    session = re.compile(r"(?:127\.0\.0\.1|localhost):(?!10808\b)\d+")
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+                "ALL_PROXY", "all_proxy"):
+        value = os.environ.get(key)
+        if value and session.search(value):
+            os.environ.pop(key, None)
+    for key in ("NO_PROXY", "no_proxy"):
+        value = os.environ.get(key)
+        if value and "ark.cn-beijing.volces.com" not in value:
+            os.environ.pop(key, None)
+
+
+_scrub_host_proxy()
+
+# tradingagents/__init__.py 用 find_dotenv(usecwd=True)，从非项目根 cwd
+# （计划任务 / 手动脚本 / 别的仓库）启动时可能找不到 .env —— 那样上面的
+# 删键会让代理彻底丢失、海外数据全挂。按仓库根显式加载一次即可兜住；
+# override=False 保证驾驶舱注入的 effort 等运行参数不会被覆盖。
+from dotenv import load_dotenv  # noqa: E402 - 必须早于 import tradingagents
+load_dotenv(ROOT / ".env", override=False)
+
 from tradingagents import horizon  # noqa: E402 - 需要先把仓库根放进 sys.path
 
 
@@ -309,9 +346,40 @@ def daily_closes(ticker: str, end: str, days: int = 400,
     return out
 
 
+_PROXY_NOTE_INTERVAL_S = 120.0
+_proxy_note_last = 0.0
+
+
 def _note_crypto_fallback(ticker: str) -> None:
-    """One line, not an exception: a proxy-less run is a normal degraded mode."""
-    print(f"[quote] {ticker} 走 Binance 失败，回退 sidecar（可能只覆盖 BTC）")
+    """Binance 失败必须可诊断，不能再是一行静默降级。
+
+    2026-11-27 07:19 批次：10808 代理在跑批中途掉线，12 次
+    ``WinError 10061`` 全被 sidecar 兜住，日志只剩一句「回退 sidecar」，
+    用户完全看不到海外取数已降级。这里在首次（以及每 2 分钟）降级时就地
+    探活代理，把「代理掉线」与「Binance 限流 / 反爬」区分开并打成
+    ``[error]``。只增加日志与一次 1s TCP 探活，不改变任何取数 / 决策逻辑。
+    """
+    global _proxy_note_last
+    now = time.time()
+    if now - _proxy_note_last < _PROXY_NOTE_INTERVAL_S:
+        print(f"[quote] [warn] {ticker} 走 Binance 失败，回退 sidecar"
+              f"（可能只覆盖 BTC；同类代理告警已节略）")
+        return
+    _proxy_note_last = now
+    try:
+        from preflight import proxy_health
+        health = proxy_health(timeout=1.0)
+    except Exception as exc:  # noqa: BLE001 - 诊断失败不能影响主流程
+        health = {"ok": False, "host": "127.0.0.1", "port": 10808,
+                  "ms": 0, "error": f"{type(exc).__name__}: {exc}"}
+    if health["ok"]:
+        detail = (f"；代理 {health['host']}:{health['port']} 在线（{health['ms']}ms），"
+                  "更可能是 Binance 限流 / 反爬")
+    else:
+        detail = (f"；[error] 代理 {health['host']}:{health['port']} 不可达"
+                  f"（{health['error']}）—— 海外取数正在降级，请检查 xray / v2rayN")
+    print(f"[quote] [error] {ticker} 走 Binance 失败，回退 sidecar"
+          f"（可能只覆盖 BTC）{detail}")
 
 
 def _ma(values: list[float], n: int) -> float | None:

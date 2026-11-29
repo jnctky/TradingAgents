@@ -36,6 +36,13 @@ logger = logging.getLogger(__name__)
 _TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 _FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 
+# Both EDGAR hosts are reachable directly from this machine (measured
+# 2026-11-27: www.sec.gov 200/1.38s, data.sec.gov 200/1.63s), while routing
+# them through the session proxy produced historical "SEC EDGAR ProxyError".
+# Pin an explicit bypass so the channel does not drift with ambient NO_PROXY.
+# This matches tradingagents/dataflows/vendors/sidecar/client.py::_NO_PROXY.
+_NO_PROXY = {"http": None, "https": None}
+
 # A filing history only changes when something new is filed, so one fetch per
 # company per day serves every date a run asks about.
 _CACHE_TTL_SECONDS = 24 * 60 * 60
@@ -107,7 +114,8 @@ def _user_agent() -> str:
 def _fetch_json(url: str) -> dict:
     """Read a public EDGAR document, respecting SEC's identification rule."""
     try:
-        response = requests.get(url, headers={"User-Agent": _user_agent()}, timeout=30)
+        response = requests.get(url, headers={"User-Agent": _user_agent()},
+                                timeout=30, proxies=_NO_PROXY)
         response.raise_for_status()
         return response.json()
     except requests.RequestException as exc:

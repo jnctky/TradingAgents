@@ -223,4 +223,14 @@ __marimo__/
 reports/
 
 # local tooling (added by JARVIS 2026-10-21)
+# my_tools/ is ignored as a whole: runtime state, generated reports, logs and
+# scratch work must never be committed. Secrets live in the root .env (ignored
+# at line 151); *.log is ignored globally (line 59). Production scripts are
+# tracked explicitly with `git add -f` (2026-11-29 inventory).
 my_tools/
+
+# Throwaway probe / verify scripts and their artifacts - never upload.
+# Contains one-off Python probes, .log, .json / .bak dumps, .png / .html
+# previews and temporary state dirs. Explicit rule even though my_tools/
+# already covers it, so the contract stays visible.
+my_tools/temp/
