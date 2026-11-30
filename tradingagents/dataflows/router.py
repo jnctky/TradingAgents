@@ -10,6 +10,7 @@ from tradingagents.dataflows.errors import (
     VendorUnavailableError,
 )
 from tradingagents.dataflows.trace import record_call, stopwatch
+from tradingagents.dataflows import tool_cache
 from tradingagents.dataflows.symbols import is_crypto_symbol
 from tradingagents.dataflows.vendors.alpha_vantage import (
     get_balance_sheet as get_alpha_vantage_balance_sheet,
@@ -275,6 +276,18 @@ def route_to_vendor(method: str, *args, **kwargs):
     if method not in VENDOR_METHODS:
         raise ValueError(f"Method '{method}' not supported")
 
+    # 方案 2 (2026-11-30): a batch-scoped answer for ticker-independent tools.
+    # A hit is traced exactly like the vendor call it replaces — same category,
+    # same vendor/chain from the first real fetch, ok=True, non-empty result —
+    # so data_integrity sees an unchanged macro_data row. Only ms drops to 0.
+    if tool_cache.enabled(method):
+        hit = tool_cache.get(method, args, kwargs)
+        if hit is not None:
+            record_call(method=method, category=category,
+                        vendor=hit.get("vendor"), chain=list(hit.get("chain") or []),
+                        args=args, kwargs=kwargs, ms=0, result=hit["result"])
+            return hit["result"]
+
     all_available_vendors = list(VENDOR_METHODS[method].keys())
 
     # Crypto splits off before the equity chain is considered: a coin has no
@@ -334,6 +347,9 @@ def route_to_vendor(method: str, *args, **kwargs):
             record_call(method=method, category=category, vendor=vendor,
                         chain=vendor_chain, args=args, kwargs=kwargs,
                         ms=watch.ms, result=result)
+            # Best-effort, no-op unless the whitelisted tool's cache is on.
+            # Sentinel replies are rejected inside put(), never pinned.
+            tool_cache.put(method, args, kwargs, result, vendor, vendor_chain)
             return result
         except VendorUnavailableError as e:
             logger.warning("Vendor %r unavailable for %s: %s; trying next vendor.", vendor, method, e)

@@ -194,6 +194,14 @@ def apply_manifest(path: str | Path) -> dict:
         "none", "low", "medium", "high", "max",
     ):
         os.environ["TRADINGAGENTS_ARK_REASONING_EFFORT"] = effort.strip().lower()
+    # 方案 2 (2026-11-30): 宏观指标整批缓存的显式契约开关，与 effort 走同一条
+    # 「manifest options → env」通路，四条运行路径一致且可回溯。老 manifest 没有
+    # 该字段时完全不动 env —— 缓存默认关，A/B 与回滚只需一个环境变量。
+    tc = options.get("toolCache")
+    if tc is True:
+        os.environ["TA_TOOL_CACHE"] = "1"
+    elif tc is False:
+        os.environ["TA_TOOL_CACHE"] = "0"
     return data
 
 
@@ -1394,6 +1402,14 @@ def run_batch(picks: list[dict], trade_date: str, analysts: list[str],
     # 不同标的看到不同时刻的期货价。取一次、落盘、子进程读同一个文件。
     tape = fetch_market_tape(trade_date, slot)
     os.environ["TA_MARKET_TAPE"] = str(market_tape_path(trade_date, slot))
+    # 方案 2 (2026-11-30): 宏观指标是「整批一份」的历史序列，参数里没有 ticker。
+    # 目录按 date+slot 分家，天然隔离盘前/盘后与不同日期；开关仍由 TA_TOOL_CACHE
+    # 控制（默认关），目录存在本身不代表启用。子进程经 spawn 继承这两个 env。
+    tool_cache_dir = STATE / "tool_cache" / trade_date / slot
+    tool_cache_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["TA_TOOL_CACHE_DIR"] = str(tool_cache_dir)
+    print(f"[batch] 宏观工具缓存目录 {tool_cache_dir}（"
+          f"TA_TOOL_CACHE={'开' if os.environ.get('TA_TOOL_CACHE') == '1' else '关'}）")
     if tape.get("status") == "ok":
         moved = "；".join(f"{r['symbol']} {r['change_pct']:+.2f}%"
                           for r in tape["rows"] if r.get("status") == "ok")
