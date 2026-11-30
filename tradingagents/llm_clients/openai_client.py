@@ -558,11 +558,17 @@ class OpenAIClient(BaseLLMClient):
             # is written into every run's manifest (options.reasoningEffort),
             # and is injected into the child environment by taChildEnv(). Both
             # paths arrive here as TRADINGAGENTS_ARK_REASONING_EFFORT. When TA
-            # runs standalone, .env carries the same default ("high");
+            # runs standalone, .env carries the same default ("low");
             # load_dotenv uses override=False, so an injected value wins.
             #
-            #   high (default) / medium / low / max -> reasoning_effort
+            #   low (default) / medium / high / max -> reasoning_effort
             #   none                               -> thinking: disabled
+            #
+            # 2026-11-30: default moved high -> low after the 11/26~27
+            # single-ticker A/B (high 14.08min / low 10.04min per AAPL,
+            # ~-28.7%). This IS a quality change: low flipped AAPL
+            # Hold -> Overweight in that A/B. Validate ratings and decision
+            # text on a real batch before treating it as production.
             #
             # `none` deliberately maps onto the *measured* "close thinking"
             # switch (single-ticker A/B 2026-11-26: 27.04min -> 7.47min,
@@ -579,7 +585,7 @@ class OpenAIClient(BaseLLMClient):
             if self.provider == "ark":
                 _effort = (os.environ.get("TRADINGAGENTS_ARK_REASONING_EFFORT") or "").strip().lower()
                 if _effort not in ("none", "low", "medium", "high", "max"):
-                    _effort = "high"
+                    _effort = "low"
                 _eb = dict(llm_kwargs.get("extra_body") or {})
                 if _effort == "none":
                     _eb.setdefault("thinking", {"type": "disabled"})
