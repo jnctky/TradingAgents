@@ -202,6 +202,10 @@ def apply_manifest(path: str | Path) -> dict:
         os.environ["TA_TOOL_CACHE"] = "1"
     elif tc is False:
         os.environ["TA_TOOL_CACHE"] = "0"
+    elif tc is None and (STATE / "tool_cache.enabled").exists():
+        # 运行态开关（方案 2 试跑用）：manifest 没表态时，一个空标记文件即开启。
+        # 这样不必改宿主（OpenAlice）就能让真实计划任务带上缓存；删掉即回滚。
+        os.environ["TA_TOOL_CACHE"] = "1"
     return data
 
 
