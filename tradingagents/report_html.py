@@ -250,6 +250,31 @@ def _run_details(final_state: dict, settings: dict | None) -> list[tuple[str, st
                 _group(_CATEGORY.get(k, k), _chain(v)) for k, v in vendors.items()
             )))
         details.append(("Version", escape(f"TradingAgents {s('version', '?')}")))
+    # 运行 meta（D-C，2026-12-01）：与 complete_report.md 的头部一致。
+    rm = final_state.get("_run_meta")
+    if isinstance(rm, dict) and rm:
+        def _num(key):
+            v = rm.get(key)
+            return v if isinstance(v, (int, float)) else None
+        calls, tin, tout = _num("llm_calls"), _num("tokens_in"), _num("tokens_out")
+        reason = _num("reasoning_tokens")
+        elapsed = _num("elapsed_sec")
+        effort = rm.get("reasoning_effort")
+        bits = []
+        if calls is not None:
+            bits.append(f"LLM {int(calls)} calls")
+        if tin is not None or tout is not None:
+            bits.append(f"tokens {int(tin or 0)} in / {int(tout or 0)} out")
+        if reason is not None and reason > 0:
+            bits.append(f"reasoning ≈{int(reason)}")
+        if elapsed is not None:
+            bits.append(f"{elapsed / 60:.1f} min")
+        if effort:
+            bits.append(f"effort {escape(str(effort))}")
+        if bits:
+            details.append(("Run stats", " · ".join(escape(b) for b in bits)))
+        if rm.get("started_at") and rm.get("finished_at"):
+            details.append(("Time", escape(f"{rm['started_at']} → {rm['finished_at']}")))
     if final_state.get("memory_note"):
         details.append(("Memory log", escape(final_state["memory_note"])))
     return details

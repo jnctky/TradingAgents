@@ -44,6 +44,35 @@ def _header(ticker: str, final_state: dict, settings: dict | None,
             lines.append("- Data vendors: " + ", ".join(f"{k} {v}" for k, v in vendors.items()))
     if final_state.get("memory_note"):
         lines.append(f"- Memory log: {final_state['memory_note']}")
+    # 运行 meta（D-C，2026-12-01）：token / reasoning / 单只耗时 / 思考强度。
+    # 来自本次运行自身的 StatsCallbackHandler（见 portfolio_run.py 注入的
+    # _run_meta），不读任何外部文件——TA 保持独立、离线可用（D1）。
+    rm = final_state.get("_run_meta")
+    if isinstance(rm, dict) and rm:
+        def _n(key):
+            v = rm.get(key)
+            return v if isinstance(v, (int, float)) else None
+        calls, tin, tout = _n("llm_calls"), _n("tokens_in"), _n("tokens_out")
+        reasoning = _n("reasoning_tokens")
+        elapsed = _n("elapsed_sec")
+        effort = rm.get("reasoning_effort")
+        parts = []
+        if calls is not None:
+            parts.append(f"LLM {int(calls)} calls")
+        if tin is not None or tout is not None:
+            parts.append(f"tokens {int(tin or 0)} in / {int(tout or 0)} out")
+        if reasoning is not None and reasoning > 0:
+            parts.append(f"reasoning ≈{int(reasoning)}")
+        elif effort not in (None, "", "none"):
+            parts.append("reasoning not metered (see daily.log [llm-call])")
+        if elapsed is not None:
+            parts.append(f"elapsed {elapsed / 60:.1f} min")
+        if effort:
+            parts.append(f"think effort {effort}")
+        if parts:
+            lines.append("- Run stats: " + " · ".join(parts))
+        if rm.get("started_at") and rm.get("finished_at"):
+            lines.append(f"- Started: {rm['started_at']} · Finished: {rm['finished_at']}")
     # 数据完整性（2026-11-11 用户核心原则）：报告必须开门见山地声明数据状态。
     if evidence and evidence.get("data_integrity"):
         from tradingagents.dataflows.data_integrity import header_line

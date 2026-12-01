@@ -872,6 +872,7 @@ def _run_one(ticker: str, trade_date: str, analysts: list[str], out_path: str,
             "tool_calls": trace_tool_calls or stats.tool_calls,
             "tokens_in": stats.tokens_in,
             "tokens_out": stats.tokens_out,
+            "reasoning_tokens": getattr(stats, "reasoning_tokens", 0),
         })
         # 数据完整性（2026-11-11 用户核心原则）：由取数轨迹汇总，进决策行。
         # complete=False 的行在驾驶舱默认行内必须标明「数据不完整」。
@@ -883,6 +884,25 @@ def _run_one(ticker: str, trade_date: str, analysts: list[str], out_path: str,
             integrity = None
         payload["data_integrity"] = integrity
         payload["data_complete"] = bool(integrity and integrity.get("complete"))
+        # 报告头部 meta（D-C，2026-12-01）：把本次单只运行的统计注入 state，
+        # reporting.py / report_html.py 从 final_state 读取并前置到报告最上方。
+        # 数据全部来自本次运行自身（stats / started / env），不读 OpenAlice 文件，
+        # 保持 TA 完全独立、离线可用（D1）。
+        try:
+            _effort = os.environ.get("TRADINGAGENTS_ARK_REASONING_EFFORT", "").strip().lower()
+            state["_run_meta"] = {
+                "llm_calls": stats.llm_calls,
+                "tool_calls": trace_tool_calls or stats.tool_calls,
+                "tokens_in": stats.tokens_in,
+                "tokens_out": stats.tokens_out,
+                "reasoning_tokens": getattr(stats, "reasoning_tokens", 0),
+                "started_at": datetime.fromtimestamp(started).isoformat(timespec="seconds"),
+                "finished_at": datetime.now().isoformat(timespec="seconds"),
+                "elapsed_sec": round(time.time() - started, 1),
+                "reasoning_effort": _effort,
+            }
+        except Exception:                          # noqa: BLE001 - meta 是增量，绝不毁掉决策
+            pass
         # 和 CLI 一样落完整报告，驾驶舱的「深潜」才有地方可跳
         try:
             base_dir = graph.default_report_path(ticker)
@@ -1716,6 +1736,27 @@ def write_report(trade_date: str, results: dict[str, dict], analysts: list[str],
         cuts = f"适用 {trade_date} 开盘（美东）；美股行情截止 {through} 收盘（美东）"
     else:
         cuts = f"数据截止 {trade_date} 收盘（美东）"
+    # 全批运行 meta（D-C，2026-12-01）：从落盘的每只结果聚合，--report-only
+    # 重出日报时同样可得。reasoning 逐次值不在决策行里，如实注明口径。
+    def _sum(field):
+        vals = [r.get(field) for r in done if isinstance(r.get(field), (int, float))]
+        return sum(vals) if vals else None
+    total_ltm = [r for r in done if isinstance(r.get("llm_calls"), (int, float))]
+    total_tin = _sum("tokens_in")
+    total_tout = _sum("tokens_out")
+    total_elapsed = _sum("elapsed_sec")
+    total_reason = _sum("reasoning_tokens")
+    meta_bits = [f"LLM {sum(int(r['llm_calls']) for r in total_ltm)} 次"] if total_ltm else []
+    if total_tin is not None or total_tout is not None:
+        meta_bits.append(f"token {int(total_tin or 0)} 入 / {int(total_tout or 0)} 出")
+    if total_reason is not None and total_reason > 0:
+        meta_bits.append(f"reasoning ≈{int(total_reason)}")
+    if total_elapsed is not None:
+        meta_bits.append(f"整批耗时 {total_elapsed / 60:.1f} min（各只累计）")
+    _effort = os.environ.get("TRADINGAGENTS_ARK_REASONING_EFFORT", "").strip().lower()
+    if _effort:
+        meta_bits.append(f"think effort {_effort}")
+    meta_line = ("运行统计：" + " · ".join(meta_bits)) if meta_bits else ""
     lines = [f"# 每日分析日报 · {trade_date} · {label.label_zh}（{label.hold_zh}）"
              f" · {slot_label}", "",
              f"生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}　"
@@ -1723,6 +1764,8 @@ def write_report(trade_date: str, results: dict[str, dict], analysts: list[str],
              f"周期：{label.label_zh}　估值/共识目标幅度：{band}"
              f"（结构性目标按图上的结构位，可落在该区间之外）　"
              f"阵容：{'+'.join(analysts)}　完成 {len(done)} / {len(rows)}", ""]
+    if meta_line:
+        lines += [meta_line, ""]
 
     # 数据完整性条目（2026-11-11 用户核心原则）：日报开头逐项列出每个标的的
     # 依赖数据是否正常；不完整的标的其价格类结论一律视为无效，不得用替代数据。
