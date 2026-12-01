@@ -190,8 +190,9 @@ def apply_manifest(path: str | Path) -> dict:
     # 老 manifest 没有该字段时不动 env：交给后端注入值或 .env 的兜底默认 high。
     options = data.get("options") or {}
     effort = options.get("reasoningEffort")
+    # 合法档顺序统一 max→high→medium→low→none（成员校验，顺序不影响行为）。
     if isinstance(effort, str) and effort.strip().lower() in (
-        "none", "low", "medium", "high", "max",
+        "max", "high", "medium", "low", "none",
     ):
         os.environ["TRADINGAGENTS_ARK_REASONING_EFFORT"] = effort.strip().lower()
     # 方案 2 (2026-11-30): 宏观指标整批缓存的显式契约开关，与 effort 走同一条

@@ -584,7 +584,9 @@ class OpenAIClient(BaseLLMClient):
             # `none` replaces it.
             if self.provider == "ark":
                 _effort = (os.environ.get("TRADINGAGENTS_ARK_REASONING_EFFORT") or "").strip().lower()
-                if _effort not in ("none", "low", "medium", "high", "max"):
+                # 合法档顺序统一 max→high→medium→low→none（UI/TA/后端一致）；
+                # 这是成员校验，顺序不影响行为，默认值仍是 low。
+                if _effort not in ("max", "high", "medium", "low", "none"):
                     _effort = "low"
                 _eb = dict(llm_kwargs.get("extra_body") or {})
                 if _effort == "none":
