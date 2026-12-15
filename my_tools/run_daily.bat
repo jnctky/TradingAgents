@@ -8,6 +8,11 @@ rem Analysis date is resolved in US/Eastern terms - never hardcode it here.
 setlocal enabledelayedexpansion
 chcp 65001 >nul 2>&1
 set PYTHONIOENCODING=utf-8
+rem 2026-12-15: timed-out single-ticker runs must resume from the last
+rem completed LangGraph node instead of redoing the whole ticker. The flag
+rem only changes checkpointing (excluded from the run signature), so a
+rem resume under the same ticker/date picks up where the killed run stopped.
+set TRADINGAGENTS_CHECKPOINT_ENABLED=1
 cd /d D:\work\trade\TradingAgents
 if not exist my_tools\state mkdir my_tools\state
 
