@@ -343,10 +343,10 @@ def test_a_settlement_failure_is_noted_and_the_run_goes_on(tmp_path, monkeypatch
 
     graph = _graph(tmp_path, monkeypatch, ScriptedModel(structured=True))
 
-    def locked():
+    def locked(*args, **kwargs):
         raise OSError("memory log is locked")
 
-    monkeypatch.setattr(graph, "settle_all_pending", locked)
+    monkeypatch.setattr(graph, "settle_pending", locked)
     final_state, rating = graph.propagate("NVDA", TRADE_DATE)
 
     assert rating == "Overweight"
@@ -360,7 +360,8 @@ def test_the_run_settles_other_tickers_due_decisions_too(tmp_path, monkeypatch, 
     """A ticker a scheduler stopped analysing still gets its decisions settled (#1445)."""
     from tradingagents.memory import settlement
 
-    graph = _graph(tmp_path, monkeypatch, ScriptedModel(structured=True))
+    graph = _graph(tmp_path, monkeypatch, ScriptedModel(structured=True),
+                   memory_settle_scope="all")
     graph.memory_log.store_decision("MSFT", "2026-01-02", "Rating: Buy\n\nBuy MSFT.")
     closes = pd.Series([100.0 + i for i in range(10)], index=pd.bdate_range("2026-01-02", periods=10))
     monkeypatch.setattr(settlement, "get_closes", lambda *a, **k: closes)
@@ -369,6 +370,22 @@ def test_the_run_settles_other_tickers_due_decisions_too(tmp_path, monkeypatch, 
 
     msft = next(e for e in graph.memory_log.load_entries() if e["ticker"] == "MSFT")
     assert not msft["pending"]
+
+
+@pytest.mark.unit
+def test_default_scope_does_not_settle_other_tickers(tmp_path, monkeypatch, offline):
+    """The default ticker scope must not pay another ticker's memory work."""
+    from tradingagents.memory import settlement
+
+    graph = _graph(tmp_path, monkeypatch, ScriptedModel(structured=True))
+    graph.memory_log.store_decision("MSFT", "2026-01-02", "Rating: Buy\n\nBuy MSFT.")
+    closes = pd.Series([100.0 + i for i in range(10)], index=pd.bdate_range("2026-01-02", periods=10))
+    monkeypatch.setattr(settlement, "get_closes", lambda *a, **k: closes)
+
+    graph.propagate("NVDA", TRADE_DATE)
+
+    msft = next(e for e in graph.memory_log.load_entries() if e["ticker"] == "MSFT")
+    assert msft["pending"]
 
 
 @pytest.mark.unit

@@ -46,6 +46,9 @@ def _validate_trade_date(trade_date) -> str:
 # whether it checkpoints, and how often it retries a provider.
 _NOT_IN_SIGNATURE = frozenset({
     "results_dir", "data_cache_dir", "memory_log_path", "checkpoint_enabled", "llm_max_retries",
+    # Live prompt context changes between attempts; it must not change the
+    # checkpoint thread id, or a timed-out run never resumes.
+    "session_context", "prior_call",
 })
 
 
@@ -70,6 +73,13 @@ class TradingAgentsGraph:
         self.debug = debug
         self.config = config or DEFAULT_CONFIG
         self.callbacks = callbacks or []
+        scope = str(self.config.get("memory_settle_scope", "ticker")).strip().lower()
+        if scope not in ("ticker", "all"):
+            raise ValueError(
+                "memory_settle_scope must be 'ticker' or 'all', "
+                f"got {self.config.get('memory_settle_scope')!r}"
+            )
+        self.config["memory_settle_scope"] = scope
 
         set_config(self.config)
 
@@ -162,6 +172,7 @@ class TradingAgentsGraph:
             # before the Memory Log step would resume without the lessons.
             "analysts=parallel",
             "memory=parallel",
+            f"slot={self.config.get('slot', '')}",
             f"settings={digest}",
         ])
 
@@ -331,8 +342,8 @@ class TradingAgentsGraph:
              "prior_call": str(self.config.get("prior_call") or "")}
 
     def _memory_step(self, state):
-        """The graph's Memory Log step, alongside the analysts (#1428): settle every
-        ticker's due decisions (#1445), then return the lessons known by the
+        """The graph's Memory Log step, alongside the analysts (#1428): settle the
+        configured scope's due decisions, then return the lessons known by the
         trade date for the Portfolio Manager (#1251).
 
         Settling fetches prices and asks the model for a reflection per decision,
@@ -342,16 +353,13 @@ class TradingAgentsGraph:
         """
         note = ""
         try:
-            # 2026-12-15: a single-ticker analysis must not settle the whole
-            # watchlist's pending decisions (each settled entry costs one
-            # reflection LLM call). The pipeline bat opts into ticker scope;
-            # the library default stays "all" for compatibility/tests.
-            scope = (os.getenv("TRADINGAGENTS_MEMORY_SETTLE_SCOPE") or "all").strip().lower()
+            scope = str(self.config.get("memory_settle_scope", "ticker")).strip().lower()
             if scope == "ticker":
-                done = settlement.settle_pending(
-                    state["company_of_interest"], self.memory_log, self.reflector,
-                    self.config, wait=False,
-                )
+                # wait=True: a contested ticker must not silently skip its own
+                # due memory just because another ticker holds the settlement
+                # lock. This node runs beside the analysts, so waiting is paid
+                # in parallel.
+                done = self.settle_pending(state["company_of_interest"])
             else:
                 # Another run settling the same log does the work; this one goes on.
                 done = self.settle_all_pending(wait=False)

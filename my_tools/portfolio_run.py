@@ -600,6 +600,30 @@ def _run_file(trade_date: str, code: str, ticker: str,
     return STATE / f"_run_{trade_date}_{code}_{slot}_{ticker}.json"
 
 
+def _clear_trace_if_fresh(trace_file: Path, graph, ticker: str,
+                          trade_date: str, asset_type: str) -> None:
+    """Clear a trace only when this run is not resuming a checkpoint.
+
+    A resumed graph skips already-completed tool nodes, so their trace rows
+    cannot be regenerated; deleting the file would silently under-report tool
+    calls and data integrity. If checkpoint state is uncertain, keep the
+    trace rather than destroy evidence.
+    """
+    if graph.config.get("checkpoint_enabled"):
+        try:
+            from tradingagents.graph.checkpointer import checkpoint_step
+
+            if checkpoint_step(
+                graph.config["data_cache_dir"], ticker, str(trade_date),
+                graph._run_signature(asset_type),
+            ) is not None:
+                return
+        except Exception:
+            return
+    if trace_file.exists():
+        trace_file.unlink()
+
+
 def report_path(trade_date: str, code: str, slot: str = DEFAULT_SLOT) -> Path:
     """The human-facing daily report for one (date, horizon, session)."""
     return WORKSPACE / f"daily-{trade_date}-{code}-{slot}.md"
@@ -804,8 +828,6 @@ def _run_one(ticker: str, trade_date: str, analysts: list[str], out_path: str,
     trace_file.parent.mkdir(parents=True, exist_ok=True)
     os.environ["TA_TRACE_FILE"] = str(trace_file)
     os.environ["TA_TRACE_TICKER"] = ticker
-    if trace_file.exists():
-        trace_file.unlink()          # a re-run must not merge into the old trace
     try:
         from cli.stats_handler import StatsCallbackHandler
         from tradingagents.default_config import DEFAULT_CONFIG
@@ -819,6 +841,9 @@ def _run_one(ticker: str, trade_date: str, analysts: list[str], out_path: str,
         stats = StatsCallbackHandler()
         config = DEFAULT_CONFIG.copy()
         config["horizon"] = code
+        # A stable run identity for checkpoint isolation: pre/post sessions
+        # must never share a thread even if their live context is identical.
+        config["slot"] = slot
         # 扩展时段快照（2026-11-12）：盘前场次回答的是「开盘怎么走」，靠前收盘
         # 推不出来。取不到就照实标 DATA_UNAVAILABLE，绝不拿前收盘冒充盘前价。
         session_snapshot = fetch_extended_session(
@@ -851,6 +876,7 @@ def _run_one(ticker: str, trade_date: str, analysts: list[str], out_path: str,
             payload["prior_at"] = prior["at"]
         graph = TradingAgentsGraph(analysts, config=config,
                                    debug=False, callbacks=[stats])
+        _clear_trace_if_fresh(trace_file, graph, ticker, trade_date, asset_type)
         state, signal = graph.propagate(ticker, trade_date, asset_type=asset_type)
         text = (state or {}).get("final_trade_decision") or ""
         # 工具调用数以 trace 为准：回调只挂在了 LLM 客户端上，ToolNode 不经过
@@ -2350,7 +2376,10 @@ def _main_impl() -> int:
     try:
         from preflight import UNIT_LABELS as _PF_LABELS, run_preflight
 
-        preflight = run_preflight(args.date)
+        preflight = run_preflight(
+            args.date,
+            asset_classes=[p.get("asset_class", "equity") for p in picks],
+        )
     except Exception as exc:                 # noqa: BLE001 - 预检本身挂掉不该拦批次？
         # 预检内部错误按"无法证明数据可用"处理：保守起见同样不启动。
         print(f"[preflight] 预检执行失败 {type(exc).__name__}: {exc} —— 无法证明核心"

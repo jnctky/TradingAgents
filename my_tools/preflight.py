@@ -42,11 +42,36 @@ ROLES_FILE = STATE / "source-roles.json"
 
 EQUITY_PROBE = "NVDA"
 CRYPTO_PROBE = "BTC"
+EQUITY_UNITS = frozenset({
+    "quotes_equity", "quotes_openbb", "technicals", "fundamentals", "news_equity",
+})
+CRYPTO_UNITS = frozenset({"quotes_crypto", "news_crypto"})
+SHARED_UNITS = frozenset({"reddit", "stocktwits", "macro", "prediction"})
 
 
 def _window(end: str, days: int) -> tuple[str, str]:
     start = (datetime.strptime(end, "%Y-%m-%d") - timedelta(days=days)).strftime("%Y-%m-%d")
     return start, end
+
+
+def _units_for_asset_classes(asset_classes) -> set[str]:
+    """Return the source units relevant to this run's instrument classes.
+
+    ``None``/empty means the legacy full preflight. Unknown values also fall
+    back to full rather than silently dropping a required source. Shared
+    macro/sentiment units stay in scope for both asset classes.
+    """
+    if not asset_classes:
+        return set(UNIT_LABELS)
+    classes = {str(c).strip().lower() for c in asset_classes if str(c).strip()}
+    if not classes or not classes <= {"equity", "stock", "crypto"}:
+        return set(UNIT_LABELS)
+    units = set(SHARED_UNITS)
+    if classes & {"equity", "stock"}:
+        units |= EQUITY_UNITS
+    if "crypto" in classes:
+        units |= CRYPTO_UNITS
+    return units
 
 
 def _sentinel(text: str) -> bool:
@@ -100,10 +125,11 @@ def _probe(fn, *args, **kwargs) -> tuple[bool, str | None, int]:
     return last[0], last[1], attempts
 
 
-def _probe_units(trade_date: str) -> dict[str, tuple[bool, str | None, int]]:
+def _probe_units(trade_date: str, asset_classes=None) -> dict[str, tuple[bool, str | None, int]]:
     """每个源单元一次最小真实调用。直接调各 vendor 层（不经 router fallback），
     这样"某条路径挂了"不会被备用路径掩盖——互补路径本来就分开列、分开算。"""
     start5, _ = _window(trade_date, 5)
+    wanted = _units_for_asset_classes(asset_classes)
     units: dict[str, tuple[bool, str | None, int]] = {}
 
     from tradingagents.dataflows.vendors.sidecar.market import (
@@ -117,17 +143,28 @@ def _probe_units(trade_date: str) -> dict[str, tuple[bool, str | None, int]]:
     )
     from tradingagents.dataflows.vendors.sidecar.news import get_news as sidecar_news
 
-    units["quotes_equity"] = _probe(sidecar_stock, EQUITY_PROBE, start5, trade_date)
-    units["quotes_openbb"] = _probe_openbb_quotes(start5, trade_date)
-    units["quotes_crypto"] = _probe_crypto_quotes(start5, trade_date)
-    units["technicals"] = _probe(sidecar_indicator, EQUITY_PROBE, "rsi", trade_date, 30)
-    units["fundamentals"] = _probe(sidecar_fundamentals, EQUITY_PROBE, trade_date)
-    units["news_equity"] = _probe(sidecar_news, EQUITY_PROBE, start5, trade_date)
-    units["news_crypto"] = _probe(sidecar_news, CRYPTO_PROBE, start5, trade_date)
-    units["reddit"] = _probe_reddit(start5, trade_date)
-    units["stocktwits"] = _probe_stocktwits(start5, trade_date)
-    units["macro"] = _probe_macro(trade_date)
-    units["prediction"] = _probe_prediction(trade_date)
+    if "quotes_equity" in wanted:
+        units["quotes_equity"] = _probe(sidecar_stock, EQUITY_PROBE, start5, trade_date)
+    if "quotes_openbb" in wanted:
+        units["quotes_openbb"] = _probe_openbb_quotes(start5, trade_date)
+    if "quotes_crypto" in wanted:
+        units["quotes_crypto"] = _probe_crypto_quotes(start5, trade_date)
+    if "technicals" in wanted:
+        units["technicals"] = _probe(sidecar_indicator, EQUITY_PROBE, "rsi", trade_date, 30)
+    if "fundamentals" in wanted:
+        units["fundamentals"] = _probe(sidecar_fundamentals, EQUITY_PROBE, trade_date)
+    if "news_equity" in wanted:
+        units["news_equity"] = _probe(sidecar_news, EQUITY_PROBE, start5, trade_date)
+    if "news_crypto" in wanted:
+        units["news_crypto"] = _probe(sidecar_news, CRYPTO_PROBE, start5, trade_date)
+    if "reddit" in wanted:
+        units["reddit"] = _probe_reddit(start5, trade_date)
+    if "stocktwits" in wanted:
+        units["stocktwits"] = _probe_stocktwits(start5, trade_date)
+    if "macro" in wanted:
+        units["macro"] = _probe_macro(trade_date)
+    if "prediction" in wanted:
+        units["prediction"] = _probe_prediction(trade_date)
     return units
 
 
@@ -267,15 +304,20 @@ def save_roles(core: list[str]) -> None:
         ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def run_preflight(trade_date: str | None = None) -> dict:
-    """探测全部源并落盘（preflight-<date>.json + preflight-latest.json）。"""
+def run_preflight(trade_date: str | None = None, asset_classes=None) -> dict:
+    """探测本次范围所需源并落盘（preflight-<date>.json + preflight-latest.json）。"""
     trade_date = trade_date or datetime.now().strftime("%Y-%m-%d")
     core = set(load_roles())
     started = time.time()
     health = proxy_health()
-    units = _probe_units(trade_date)
+    if asset_classes is None:
+        units = _probe_units(trade_date)
+    else:
+        units = _probe_units(trade_date, asset_classes)
     sources = []
     for unit_id, (label, _default_core) in UNIT_LABELS.items():
+        if unit_id not in units:
+            continue
         ok, error, attempts = units.get(unit_id, (False, "not probed", 0))
         sources.append({
             "id": unit_id,
@@ -301,6 +343,8 @@ def run_preflight(trade_date: str | None = None) -> dict:
         "core_failed": [s["id"] for s in sources if s["core"] and s["status"] == "failed"],
         "roles": sorted(core),
     }
+    if asset_classes is not None:
+        payload["asset_classes"] = sorted({str(c).strip().lower() for c in asset_classes if str(c).strip()})
     # 2026-11-27：代理掉线过去完全不可见——Binance/Reddit 等静默兜底，
     # 日志与驾驶舱零告警。这里把探活结论和「哪些源受它影响」落盘并打印。
     # 注意：warnings 刻意不参与 payload["ok"]，避免代理一次抖动就整批不启动；

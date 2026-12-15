@@ -26,6 +26,15 @@ def test_no_env_uses_built_in_defaults(monkeypatch):
     assert config["backend_url"] is None
     assert config["max_debate_rounds"] == 1
     assert config["checkpoint_enabled"] is False
+    assert config["memory_settle_scope"] == "ticker"
+
+
+def test_memory_settle_scope_can_be_overridden(monkeypatch):
+    config = _config_with_env(
+        monkeypatch,
+        TRADINGAGENTS_MEMORY_SETTLE_SCOPE="all",
+    )
+    assert config["memory_settle_scope"] == "all"
 
 
 def test_string_overrides(monkeypatch):
