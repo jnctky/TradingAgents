@@ -61,3 +61,35 @@ def test_run_preflight_forwards_asset_classes(tmp_path, monkeypatch):
     assert payload["ok"] is True
     on_disk = (tmp_path / "preflight-latest.json").read_text(encoding="utf-8")
     assert '"asset_classes"' in on_disk
+
+
+def test_core_only_and_state_dir_are_forwarded(tmp_path, monkeypatch):
+    global_state = tmp_path / "global"
+    run_state = tmp_path / "run"
+    monkeypatch.setattr(preflight, "STATE", global_state)
+    monkeypatch.setattr(preflight, "LATEST", global_state / "preflight-latest.json")
+    monkeypatch.setattr(
+        preflight, "proxy_health",
+        lambda *a, **k: {"ok": True, "host": "127.0.0.1", "port": 10808, "error": None},
+    )
+    seen = {}
+
+    def fake_units(trade_date, asset_classes=None, only_core=False):
+        seen.update(asset_classes=asset_classes, only_core=only_core)
+        return {"quotes_equity": (True, None, 1)}
+
+    monkeypatch.setattr(preflight, "_probe_units", fake_units)
+    payload = preflight.run_preflight(
+        "2026-11-13",
+        asset_classes=["equity"],
+        state_dir=str(run_state),
+        only_core=True,
+    )
+
+    assert seen == {"asset_classes": ["equity"], "only_core": True}
+    assert payload["ok"] is True
+    assert [s["id"] for s in payload["sources"]] == ["quotes_equity"]
+    assert (run_state / "preflight-2026-11-13.json").is_file()
+    assert (run_state / "preflight-latest.json").is_file()
+    # The cockpit health panel still sees the global latest verdict.
+    assert (global_state / "preflight-latest.json").is_file()

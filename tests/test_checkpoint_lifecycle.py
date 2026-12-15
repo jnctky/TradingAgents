@@ -9,13 +9,18 @@ clear/end) and prove state is saved and resumed.
 """
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 from typing import TypedDict
 
 import pytest
 from langgraph.graph import END, StateGraph
 
-from tradingagents.graph.checkpointer import checkpoint_step
+from tradingagents.graph.checkpointer import (
+    checkpoint_step,
+    clear_ticker_checkpoints,
+    prune_empty_checkpoint_dbs,
+)
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 
 _should_crash = False
@@ -43,6 +48,29 @@ def _workflow() -> StateGraph:
     b.add_edge("analyst", "trader")
     b.add_edge("trader", END)
     return b
+
+
+def test_clear_ticker_checkpoints_removes_the_ticker_database(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    checkpoints.mkdir()
+    db = checkpoints / "NVDA.db"
+    db.write_bytes(b"stale")
+
+    assert clear_ticker_checkpoints(tmp_path, "NVDA") == 1
+    assert not db.exists()
+
+
+def test_prune_empty_checkpoint_db_removes_the_file(tmp_path):
+    checkpoints = tmp_path / "checkpoints"
+    checkpoints.mkdir()
+    db = checkpoints / "NVDA.db"
+    conn = sqlite3.connect(str(db))
+    conn.execute("CREATE TABLE checkpoints (thread_id TEXT)")
+    conn.commit()
+    conn.close()
+
+    assert prune_empty_checkpoint_dbs(tmp_path, "NVDA") is True
+    assert not db.exists()
 
 
 def _bare_graph(tmpdir, *, enabled=True):

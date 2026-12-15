@@ -20,7 +20,13 @@ from tradingagents.memory import TradingMemoryLog, settlement
 from tradingagents.memory.reflection import Reflector
 from tradingagents.reporting import write_report_tree
 
-from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
+from .checkpointer import (
+    checkpoint_step,
+    clear_checkpoint,
+    get_checkpointer,
+    prune_empty_checkpoint_dbs,
+    thread_id,
+)
 from .conditional_logic import ConditionalLogic
 from .propagation import Propagator
 from .setup import GraphSetup
@@ -194,12 +200,19 @@ class TradingAgentsGraph:
         """
         trade_date = _validate_trade_date(trade_date)
 
-        with run_config(self.config), \
-                self.checkpoint_scope(company_name, trade_date, asset_type, portfolio) as thread_id_value:
-            return self._run_graph(
-                company_name, trade_date, asset_type=asset_type,
-                checkpoint_thread_id=thread_id_value, portfolio=portfolio,
-            )
+        with run_config(self.config):
+            with self.checkpoint_scope(
+                company_name, trade_date, asset_type, portfolio
+            ) as thread_id_value:
+                result = self._run_graph(
+                    company_name, trade_date, asset_type=asset_type,
+                    checkpoint_thread_id=thread_id_value, portfolio=portfolio,
+                )
+            # The saver is closed now; remove the empty DB left behind by the
+            # successful clear so ticker databases do not accumulate.
+            if self.config.get("checkpoint_enabled"):
+                prune_empty_checkpoint_dbs(self.config["data_cache_dir"], company_name)
+            return result
 
     def begin_checkpoint(self, company_name, trade_date, asset_type: str = "stock", portfolio=None) -> str | None:
         """Recompile the graph with a per-ticker checkpointer and return the

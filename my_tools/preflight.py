@@ -125,11 +125,14 @@ def _probe(fn, *args, **kwargs) -> tuple[bool, str | None, int]:
     return last[0], last[1], attempts
 
 
-def _probe_units(trade_date: str, asset_classes=None) -> dict[str, tuple[bool, str | None, int]]:
+def _probe_units(trade_date: str, asset_classes=None,
+                 only_core: bool = False) -> dict[str, tuple[bool, str | None, int]]:
     """每个源单元一次最小真实调用。直接调各 vendor 层（不经 router fallback），
     这样"某条路径挂了"不会被备用路径掩盖——互补路径本来就分开列、分开算。"""
     start5, _ = _window(trade_date, 5)
     wanted = _units_for_asset_classes(asset_classes)
+    if only_core:
+        wanted &= set(load_roles())
     units: dict[str, tuple[bool, str | None, int]] = {}
 
     from tradingagents.dataflows.vendors.sidecar.market import (
@@ -304,14 +307,17 @@ def save_roles(core: list[str]) -> None:
         ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def run_preflight(trade_date: str | None = None, asset_classes=None) -> dict:
+def run_preflight(trade_date: str | None = None, asset_classes=None,
+                  state_dir=None, only_core: bool = False) -> dict:
     """探测本次范围所需源并落盘（preflight-<date>.json + preflight-latest.json）。"""
     trade_date = trade_date or datetime.now().strftime("%Y-%m-%d")
     core = set(load_roles())
     started = time.time()
     health = proxy_health()
-    if asset_classes is None:
+    if asset_classes is None and not only_core:
         units = _probe_units(trade_date)
+    elif only_core:
+        units = _probe_units(trade_date, asset_classes, only_core=True)
     else:
         units = _probe_units(trade_date, asset_classes)
     sources = []
@@ -369,10 +375,15 @@ def run_preflight(trade_date: str | None = None, asset_classes=None) -> dict:
         # 所以这行会直接出现在批次日志里，不再被 fallback 静默吞掉。
         print(f"[preflight] [error] {warning}")
     payload["ok"] = not payload["core_failed"]
-    STATE.mkdir(parents=True, exist_ok=True)
-    (STATE / f"preflight-{trade_date}.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    LATEST.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_dir = Path(state_dir) if state_dir else STATE
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    (out_dir / f"preflight-{trade_date}.json").write_text(text, encoding="utf-8")
+    (out_dir / "preflight-latest.json").write_text(text, encoding="utf-8")
+    # The cockpit's health panel always reads the global latest verdict. A
+    # custom per-run state dir still gets its own copy above.
+    if out_dir != STATE:
+        LATEST.write_text(text, encoding="utf-8")
     return payload
 
 

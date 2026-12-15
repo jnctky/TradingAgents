@@ -28,6 +28,7 @@ from tradingagents.agents.context import get_language_instruction
 from tradingagents.dataflows.date_context import build_date_context, prompt_block
 from tradingagents.dataflows.vendors.macro_context import (
     build_snapshot,
+    narrative_lock,
     narrative_is_reusable,
     remember_report,
     snapshot_prompt_context,
@@ -94,45 +95,53 @@ def create_macro_analyst(llm):
         date_payload, date_prompt = _settled_date_context(trade_date)
         shared = {"date_context": date_payload, "date_context_prompt": date_prompt}
 
-        try:
-            snapshot = build_snapshot(trade_date)
-        except Exception as exc:  # noqa: BLE001 — a missing backdrop must not stop the run
-            logger.warning("Macro snapshot unavailable for %s: %s", trade_date, exc)
-            return {"macro_report": "", "macro_snapshot": {}, "macro_context": "", **shared}
+        # Every ticker's macro node runs concurrently in a batch. The lock
+        # makes the first ticker fetch/build and pay for the deep narrative;
+        # the rest wait, re-read the snapshot, and reuse it.
+        with narrative_lock(trade_date):
+            try:
+                snapshot = build_snapshot(trade_date)
+            except Exception as exc:  # noqa: BLE001 — a missing backdrop must not stop the run
+                logger.warning("Macro snapshot unavailable for %s: %s", trade_date, exc)
+                return {"macro_report": "", "macro_snapshot": {}, "macro_context": "", **shared}
 
-        context = snapshot_prompt_context(snapshot)
-        available = sum(1 for r in snapshot["readings"] if r.get("available"))
+            context = snapshot_prompt_context(snapshot)
+            available = sum(1 for r in snapshot["readings"] if r.get("available"))
 
-        if narrative_is_reusable(snapshot):
-            logger.info("Macro narrative for %s reused from %s (%d/%d readings available)",
-                        trade_date, snapshot.get("report_model"), available, len(snapshot["readings"]))
-            return {"macro_report": snapshot["report"], "macro_snapshot": snapshot,
+            if narrative_is_reusable(snapshot):
+                logger.info("Macro narrative for %s reused from %s (%d/%d readings available)",
+                            trade_date, snapshot.get("report_model"), available, len(snapshot["readings"]))
+                return {"macro_report": snapshot["report"], "macro_snapshot": snapshot,
+                        "macro_context": context, **shared}
+
+            if not available:
+                logger.warning("Macro snapshot for %s has no readings; skipping the narrative", trade_date)
+                return {"macro_report": "", "macro_snapshot": snapshot,
+                        "macro_context": context, **shared}
+
+            instruction = (
+                f"Analysis date: {trade_date}.\n\n{context}"
+                + get_language_instruction()
+            )
+            try:
+                response = llm.invoke([
+                    HumanMessage(content=f"{_SYSTEM}\n\n{instruction}"),
+                ])
+                report = response.content if isinstance(response.content, str) else str(response.content)
+            except Exception as exc:  # noqa: BLE001 — degrade to readings-only, never abort
+                logger.warning("Macro narrative failed for %s (%s: %s); serving readings only",
+                               trade_date, type(exc).__name__, exc)
+                return {"macro_report": "", "macro_snapshot": snapshot,
+                        "macro_context": context, **shared}
+
+            try:
+                remember_report(trade_date, report)
+            except Exception as exc:  # noqa: BLE001 — a cache write must not discard the report
+                logger.warning("Macro narrative for %s could not be cached (%s: %s)",
+                               trade_date, type(exc).__name__, exc)
+            logger.info("Macro narrative for %s written (%d chars, %d/%d readings)",
+                        trade_date, len(report), available, len(snapshot["readings"]))
+            return {"macro_report": report, "macro_snapshot": snapshot,
                     "macro_context": context, **shared}
-
-        if not available:
-            logger.warning("Macro snapshot for %s has no readings; skipping the narrative", trade_date)
-            return {"macro_report": "", "macro_snapshot": snapshot,
-                    "macro_context": context, **shared}
-
-        instruction = (
-            f"Analysis date: {trade_date}.\n\n{context}"
-            + get_language_instruction()
-        )
-        try:
-            response = llm.invoke([
-                HumanMessage(content=f"{_SYSTEM}\n\n{instruction}"),
-            ])
-            report = response.content if isinstance(response.content, str) else str(response.content)
-        except Exception as exc:  # noqa: BLE001 — degrade to readings-only, never abort
-            logger.warning("Macro narrative failed for %s (%s: %s); serving readings only",
-                           trade_date, type(exc).__name__, exc)
-            return {"macro_report": "", "macro_snapshot": snapshot,
-                    "macro_context": context, **shared}
-
-        remember_report(trade_date, report)
-        logger.info("Macro narrative for %s written (%d chars, %d/%d readings)",
-                    trade_date, len(report), available, len(snapshot["readings"]))
-        return {"macro_report": report, "macro_snapshot": snapshot,
-                "macro_context": context, **shared}
 
     return macro_analyst_node

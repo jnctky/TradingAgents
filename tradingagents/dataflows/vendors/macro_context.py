@@ -27,6 +27,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from tradingagents.dataflows.files import locked, replace_file
+
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_VERSION = 1
@@ -312,9 +314,10 @@ def load_snapshot(trade_date: str) -> dict[str, Any] | None:
 def save_snapshot(snapshot: dict[str, Any]) -> Path:
     path = cache_path(snapshot["trade_date"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)          # atomic: a half-written snapshot must never be read back
+    text = json.dumps(snapshot, ensure_ascii=False, indent=2)
+    # Unique temp files: concurrent tickers on the same date used to share
+    # <date>.tmp and clobber each other's half-written snapshot.
+    replace_file(path, lambda tmp: Path(tmp).write_text(text, encoding="utf-8"))
     return path
 
 
@@ -333,37 +336,44 @@ def build_snapshot(trade_date: str, *, refresh: bool = False) -> dict[str, Any]:
     exists — the escape hatch for a mid-session data correction.
     """
     force = refresh or os.getenv("TA_MACRO_REFRESH") == "1"
-    cached = None if force else load_snapshot(trade_date)
-    if cached:
-        return cached
+    with locked(cache_path(trade_date), wait=True):
+        cached = None if force else load_snapshot(trade_date)
+        if cached:
+            return cached
 
-    readings = fetch_readings(trade_date)
-    snapshot = {
-        "version": SNAPSHOT_VERSION,
-        "trade_date": trade_date,
-        "built_at": datetime.now().isoformat(timespec="seconds"),
-        "model_signature": model_signature(),
-        "data_signature": _data_signature(readings),
-        "readings": readings,
-        "regime": derive_regime(readings),
-        "report": None,
-        "report_model": None,
-    }
-    save_snapshot(snapshot)
-    logger.info("Built macro snapshot for %s (%d readings)", trade_date,
-                sum(1 for r in readings if r.get("available")))
-    return snapshot
+        readings = fetch_readings(trade_date)
+        snapshot = {
+            "version": SNAPSHOT_VERSION,
+            "trade_date": trade_date,
+            "built_at": datetime.now().isoformat(timespec="seconds"),
+            "model_signature": model_signature(),
+            "data_signature": _data_signature(readings),
+            "readings": readings,
+            "regime": derive_regime(readings),
+            "report": None,
+            "report_model": None,
+        }
+        save_snapshot(snapshot)
+        logger.info("Built macro snapshot for %s (%d readings)", trade_date,
+                    sum(1 for r in readings if r.get("available")))
+        return snapshot
 
 
 def remember_report(trade_date: str, report: str) -> dict[str, Any] | None:
     """Store the narrative next to its readings, so the next ticker reuses it."""
-    snapshot = load_snapshot(trade_date)
-    if not snapshot:
-        return None
-    snapshot["report"] = report
-    snapshot["report_model"] = model_signature()
-    save_snapshot(snapshot)
-    return snapshot
+    with locked(cache_path(trade_date), wait=True):
+        snapshot = load_snapshot(trade_date)
+        if not snapshot:
+            return None
+        snapshot["report"] = report
+        snapshot["report_model"] = model_signature()
+        save_snapshot(snapshot)
+        return snapshot
+
+
+def narrative_lock(trade_date: str):
+    """Serialize the one deep narrative LLM call for an analysis date."""
+    return locked(f"{cache_path(trade_date)}.narrative", wait=True)
 
 
 def narrative_is_reusable(snapshot: dict[str, Any]) -> bool:

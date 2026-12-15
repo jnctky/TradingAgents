@@ -799,7 +799,7 @@ def read_market_tape(trade_date: str | None = None,
 
 def _run_one(ticker: str, trade_date: str, analysts: list[str], out_path: str,
              asset_type: str = "stock", code: str = DEFAULT_HORIZON,
-             slot: str = DEFAULT_SLOT) -> None:
+             slot: str = DEFAULT_SLOT, fresh: bool = False) -> None:
     """子进程：跑一只，结果写 JSON。异常也写文件，父进程只看文件。
 
     ``asset_type`` picks the graph's crypto pipeline; passing a coin down the
@@ -876,6 +876,10 @@ def _run_one(ticker: str, trade_date: str, analysts: list[str], out_path: str,
             payload["prior_at"] = prior["at"]
         graph = TradingAgentsGraph(analysts, config=config,
                                    debug=False, callbacks=[stats])
+        if fresh:
+            from tradingagents.graph.checkpointer import clear_ticker_checkpoints
+
+            clear_ticker_checkpoints(config["data_cache_dir"], ticker)
         _clear_trace_if_fresh(trace_file, graph, ticker, trade_date, asset_type)
         state, signal = graph.propagate(ticker, trade_date, asset_type=asset_type)
         text = (state or {}).get("final_trade_decision") or ""
@@ -1345,7 +1349,8 @@ def run_batch(picks: list[dict], trade_date: str, analysts: list[str],
               code: str = DEFAULT_HORIZON,
               slot: str = DEFAULT_SLOT,
               origin: str = "scheduled",
-              broken: list[dict] | None = None) -> dict[str, dict]:
+              broken: list[dict] | None = None,
+              fresh: bool = False) -> dict[str, dict]:
     """并发调度子进程；超时强杀只影响本只，不牵连同批其它标的。
 
     时间预算分两层（原实现只有一个共享死线，队尾标的必被误杀）：
@@ -1503,7 +1508,8 @@ def run_batch(picks: list[dict], trade_date: str, analysts: list[str],
                                "started_at": datetime.now().isoformat(timespec="seconds")}
             save()
             proc = ctx.Process(target=_run_one,
-                               args=(ticker, trade_date, analysts, out_path, asset_type, code, slot),
+                               args=(ticker, trade_date, analysts, out_path, asset_type,
+                                     code, slot, fresh),
                                daemon=False)
             proc.start()
             running.append((ticker, proc, time.time()))
@@ -2242,6 +2248,8 @@ def _main_impl() -> int:
     parser.add_argument("--stale-days", type=int, default=STALE_DAYS)
     parser.add_argument("--dry-run", action="store_true", help="只筛选，不跑模型")
     parser.add_argument("--resume", action="store_true", help="跳过当天已完成标的")
+    parser.add_argument("--fresh", action="store_true",
+                        help="忽略并清掉该标的的旧 checkpoint，从头分析（仍写入新 checkpoint）")
     parser.add_argument("--force", "--refresh", dest="force", action="store_true",
                         help="改写今天已经完成的结论（同 session 重跑）。不加这个，"
                              "已完成的行一律保持原判：同一天同一档位只做一个决策，"
@@ -2379,6 +2387,8 @@ def _main_impl() -> int:
         preflight = run_preflight(
             args.date,
             asset_classes=[p.get("asset_class", "equity") for p in picks],
+            state_dir=str(STATE),
+            only_core=True,
         )
     except Exception as exc:                 # noqa: BLE001 - 预检本身挂掉不该拦批次？
         # 预检内部错误按"无法证明数据可用"处理：保守起见同样不启动。
@@ -2418,7 +2428,7 @@ def _main_impl() -> int:
                         total_timeout_min=max(5, args.total_timeout), code=code,
                         slot=slot,
                         origin="manual" if (args.only or args.force) else "scheduled",
-                        broken=broken)
+                        broken=broken, fresh=args.fresh)
     report = write_report(args.date, results, analysts, code, slot)
     replace = ({t.strip().upper() for t in args.only.split(",") if t.strip()}
                if args.force and args.only else None)

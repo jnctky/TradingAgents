@@ -6,7 +6,9 @@ Per-ticker SQLite databases so concurrent tickers don't contend.
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +16,8 @@ from pathlib import Path
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from tradingagents.dataflows.symbols import safe_ticker_component
+
+logger = logging.getLogger(__name__)
 
 
 def _db_path(data_dir: str | Path, ticker: str) -> Path:
@@ -82,18 +86,59 @@ def clear_all_checkpoints(data_dir: str | Path) -> int:
     return len(dbs)
 
 
+def clear_ticker_checkpoints(data_dir: str | Path, ticker: str) -> int:
+    """Remove every checkpoint database belonging to one ticker."""
+    db = _db_path(data_dir, ticker)
+    if not db.exists():
+        return 0
+    for path in (db, *db.parent.glob(f"{db.name}-*")):
+        path.unlink(missing_ok=True)
+    return 1
+
+
+def prune_empty_checkpoint_dbs(data_dir: str | Path, ticker: str) -> bool:
+    """Delete a ticker's checkpoint DB once its last thread is gone.
+
+    Called only after the SqliteSaver context has closed, so Windows is not
+    holding the file open. Empty DBs used to sit beside the cache at 3-5MB.
+    """
+    db = _db_path(data_dir, ticker)
+    if not db.exists():
+        return False
+    conn = sqlite3.connect(str(db), timeout=5)
+    try:
+        try:
+            remaining = conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0]
+        except sqlite3.OperationalError:
+            return False
+        if remaining:
+            return False
+    finally:
+        conn.close()
+    for path in (db, *db.parent.glob(f"{db.name}-*")):
+        path.unlink(missing_ok=True)
+    return True
+
+
 def clear_checkpoint(data_dir: str | Path, ticker: str, date: str, signature: str = "") -> None:
     """Remove checkpoint for a specific ticker+date by deleting the thread's rows."""
     db = _db_path(data_dir, ticker)
     if not db.exists():
         return
     tid = thread_id(ticker, date, signature)
-    conn = sqlite3.connect(str(db))
-    try:
-        for table in ("writes", "checkpoints"):
-            conn.execute(f"DELETE FROM {table} WHERE thread_id = ?", (tid,))
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
-    finally:
-        conn.close()
+    for attempt in range(3):
+        conn = sqlite3.connect(str(db), timeout=5)
+        try:
+            for table in ("writes", "checkpoints"):
+                conn.execute(f"DELETE FROM {table} WHERE thread_id = ?", (tid,))
+            conn.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            logger.warning(
+                "Could not clear checkpoint %s/%s (attempt %d): %s",
+                ticker, date, attempt + 1, exc,
+            )
+        finally:
+            conn.close()
+        if attempt < 2:
+            time.sleep(0.2 * (attempt + 1))
