@@ -342,8 +342,19 @@ class TradingAgentsGraph:
         """
         note = ""
         try:
-            # Another run settling the same log does the work; this one goes on.
-            done = self.settle_all_pending(wait=False)
+            # 2026-12-15: a single-ticker analysis must not settle the whole
+            # watchlist's pending decisions (each settled entry costs one
+            # reflection LLM call). The pipeline bat opts into ticker scope;
+            # the library default stays "all" for compatibility/tests.
+            scope = (os.getenv("TRADINGAGENTS_MEMORY_SETTLE_SCOPE") or "all").strip().lower()
+            if scope == "ticker":
+                done = settlement.settle_pending(
+                    state["company_of_interest"], self.memory_log, self.reflector,
+                    self.config, wait=False,
+                )
+            else:
+                # Another run settling the same log does the work; this one goes on.
+                done = self.settle_all_pending(wait=False)
             if done.failed:
                 # A window that has not traded yet is skipped silently now, so
                 # whatever lands here is a real price or reflection failure —

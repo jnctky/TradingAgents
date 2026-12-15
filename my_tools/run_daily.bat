@@ -13,6 +13,11 @@ rem completed LangGraph node instead of redoing the whole ticker. The flag
 rem only changes checkpointing (excluded from the run signature), so a
 rem resume under the same ticker/date picks up where the killed run stopped.
 set TRADINGAGENTS_CHECKPOINT_ENABLED=1
+rem 2026-12-15: a single-ticker run must settle only that ticker's pending
+rem memory decisions. The Memory Log node otherwise reflects the whole
+rem watchlist in parallel with the analysts, which is what fanned out the
+rem 14:17 ALNY run's empty-prompt reflection calls.
+set TRADINGAGENTS_MEMORY_SETTLE_SCOPE=ticker
 cd /d D:\work\trade\TradingAgents
 if not exist my_tools\state mkdir my_tools\state
 
