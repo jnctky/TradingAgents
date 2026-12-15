@@ -383,6 +383,7 @@ def run_preflight(trade_date: str | None = None, asset_classes=None,
     # The cockpit's health panel always reads the global latest verdict. A
     # custom per-run state dir still gets its own copy above.
     if out_dir != STATE:
+        LATEST.parent.mkdir(parents=True, exist_ok=True)
         LATEST.write_text(text, encoding="utf-8")
     return payload
 
