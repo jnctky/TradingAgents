@@ -115,6 +115,7 @@ class TradingAgentsGraph:
             self.deep_thinking_llm,
             self.conditional_logic,
             max_tool_rounds,
+            screening_verification=bool(self.config.get("screening_verification", False)),
         )
 
         self.propagator = Propagator(

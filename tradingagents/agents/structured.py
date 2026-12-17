@@ -28,6 +28,20 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
+
+class StructuredOutputError(RuntimeError):
+    """Structured output failed and the caller disabled the extra LLM fallback."""
+
+
+def _allow_fallback() -> bool:
+    """Read the run's fallback switch without making the helper config-global."""
+    try:
+        from tradingagents.dataflows.config import get_config
+
+        return bool(get_config().get("structured_fallback", True))
+    except Exception:  # noqa: BLE001 - standalone helpers/tests default to safe behavior
+        return True
+
 # Schema-only structured output binds exactly one tool (the schema itself), so a
 # model that reaches for a search tool emits an unknown tool call and the whole
 # structured attempt is discarded for a free-text retry. Agents on this path
@@ -53,9 +67,31 @@ _TOOL_CALL_DIRECTIVE = (
 
 
 def _with_tool_directive(prompt: Any) -> Any:
-    """Append the tool-call directive to string prompts (structured call only)."""
+    """Append the tool-call directive to string or message-list prompts."""
     if isinstance(prompt, str):
         return prompt + _TOOL_CALL_DIRECTIVE
+    if isinstance(prompt, list) and prompt:
+        # Trader prompts are message lists. Without this branch the schema
+        # binding was never told to invoke its tool, causing an avoidable
+        # structured miss and a second free-text LLM call.
+        copied = list(prompt)
+        last = copied[-1]
+        if isinstance(last, dict):
+            message = dict(last)
+            content = message.get("content")
+            if isinstance(content, str):
+                message["content"] = content + _TOOL_CALL_DIRECTIVE
+            copied[-1] = message
+        elif isinstance(last, str):
+            copied[-1] = last + _TOOL_CALL_DIRECTIVE
+        else:
+            content = getattr(last, "content", None)
+            if isinstance(content, str):
+                try:
+                    copied[-1] = last.model_copy(update={"content": content + _TOOL_CALL_DIRECTIVE})
+                except Exception:  # noqa: BLE001 - unsupported message object; leave it
+                    pass
+        return copied
     return prompt
 
 
@@ -84,6 +120,10 @@ def invoke_structured(structured_llm: Any | None, prompt: Any, agent_name: str) 
     shape), so a caller can forward the same value to its free-text fallback.
     """
     if structured_llm is None:
+        if not _allow_fallback():
+            raise StructuredOutputError(
+                f"{agent_name}: provider has no structured output and fallback is disabled"
+            )
         return None
     try:
         result = structured_llm.invoke(_with_tool_directive(prompt))
@@ -94,6 +134,10 @@ def invoke_structured(structured_llm: Any | None, prompt: Any, agent_name: str) 
             raise ValueError("structured output returned no parsed result")
         return result
     except Exception as exc:
+        if not _allow_fallback():
+            raise StructuredOutputError(
+                f"{agent_name}: structured output failed and fallback is disabled: {exc}"
+            ) from exc
         logger.warning(
             "%s: structured-output invocation failed (%s); retrying once as free text",
             agent_name, exc,

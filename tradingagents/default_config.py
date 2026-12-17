@@ -151,6 +151,13 @@ def build_default_config() -> dict:
         # paying reflection calls for the rest of the watchlist; "all"
         # restores the catch-up behaviour for a full-log pass.
         "memory_settle_scope": "ticker",
+        # Structured agents normally retry once as free text when the typed
+        # call fails. Screening verification can disable that retry to keep a
+        # hard upper bound on calls; interactive/deep runs keep the safe default.
+        "structured_fallback": True,
+        # Lightweight verification graph: Macro + selected analysts + Trader +
+        # Portfolio Manager, with no debate/risk nodes and no Memory Log.
+        "screening_verification": False,
         # Output language for analyst reports and final decision
         # Internal agent debate stays in English for reasoning quality
         "output_language": "English",

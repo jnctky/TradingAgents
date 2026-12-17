@@ -23,14 +23,14 @@ from tradingagents.agents.schemas import PortfolioDecision, render_pm_decision
 from tradingagents.agents.structured import NO_EXTERNAL_TOOLS, bind_structured, invoke_structured
 
 
-def create_portfolio_manager(llm):
+def create_portfolio_manager(llm, screening_verification: bool = False):
     structured_llm = bind_structured(llm, PortfolioDecision, "Portfolio Manager")
 
     def portfolio_manager_node(state) -> dict:
         instrument_context = get_instrument_context_from_state(state)
         portfolio_context = get_portfolio_context_from_state(state)
 
-        history = state["risk_debate_state"]["history"]
+        history = "" if screening_verification else state["risk_debate_state"]["history"]
         risk_debate_state = state["risk_debate_state"]
         research_plan = state["investment_plan"]
         trader_plan = state["trader_investment_plan"]
@@ -54,7 +54,22 @@ def create_portfolio_manager(llm):
             else ""
         )
 
-        prompt = f"""As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision.
+        intro = (
+            "As the Portfolio Manager, perform a fast screening verification using the analyst "
+            "reports and the trader's proposal. No separate bull/bear or risk debate was run; "
+            "perform your own risk check."
+            if screening_verification
+            else "As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision."
+        )
+        risk_block = (
+            "**Screening verification:** no separate risk debate was run. Treat the analyst "
+            "reports and trader proposal as the evidence; assess downside, invalidation and "
+            "position sizing yourself.\n"
+            if screening_verification
+            else f"**Risk Analysts Debate History:**\n{history}\n"
+        )
+
+        prompt = f"""{intro}
 
 {instrument_context}
 
@@ -73,8 +88,7 @@ def create_portfolio_manager(llm):
 - Research Manager's investment plan: **{research_plan}**
 - Trader's transaction proposal: **{trader_plan}**
 {lessons_line}{prior_line}
-**Risk Analysts Debate History:**
-{history}
+{risk_block}
 
 ---
 

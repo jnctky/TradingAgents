@@ -91,6 +91,32 @@ def _analyst_graph(spec, agent, max_tool_rounds: int):
     return graph.compile()
 
 
+def _screening_brief(state):
+    """Deterministic plan for the lightweight screening verification graph.
+
+    The regular graph gets its plan from the Research Manager after a bull/bear
+    debate. The screening graph deliberately skips that debate; this node turns
+    the analyst reports into the same ``investment_plan`` key the Trader reads,
+    with no model call.
+    """
+    sections: list[str] = []
+    macro = (state.get("macro_report") or state.get("macro_context") or "").strip()
+    if macro:
+        sections.append("Macro backdrop:\n" + macro)
+    for key, label in (
+        ("market_report", "Market analyst"),
+        ("news_report", "News analyst"),
+        ("sentiment_report", "Sentiment analyst"),
+        ("fundamentals_report", "Fundamentals analyst"),
+    ):
+        text = (state.get(key) or "").strip()
+        if text:
+            sections.append(f"{label}:\n{text}")
+    if not sections:
+        sections.append("Screening verification: analyst reports are unavailable.")
+    return {"investment_plan": "\n\n".join(sections)}
+
+
 class GraphSetup:
     """Handles the setup and configuration of the agent graph."""
 
@@ -100,12 +126,14 @@ class GraphSetup:
         deep_thinking_llm: Any,
         conditional_logic: ConditionalLogic,
         max_tool_rounds: int,
+        screening_verification: bool = False,
     ):
         """Initialize with required components."""
         self.quick_thinking_llm = quick_thinking_llm
         self.deep_thinking_llm = deep_thinking_llm
         self.conditional_logic = conditional_logic
         self.max_tool_rounds = max_tool_rounds
+        self.screening_verification = screening_verification
 
     def setup_graph(
         self, selected_analysts=("market", "social", "news", "fundamentals"), memory_node=None
@@ -129,6 +157,31 @@ class GraphSetup:
             "news": lambda: create_news_analyst(self.quick_thinking_llm),
             "fundamentals": lambda: create_fundamentals_analyst(self.quick_thinking_llm),
         }
+
+        if self.screening_verification:
+            # Fast verification: keep the shared macro backdrop, the two quick
+            # analysts, and the decision path (Trader -> Portfolio Manager).
+            # No bull/bear debate, no risk trio, no Memory Log, no extra nodes.
+            workflow = StateGraph(AgentState)
+            workflow.add_node("Macro Analyst", create_macro_analyst(self.deep_thinking_llm))
+            for spec in plan.specs:
+                workflow.add_node(spec.agent_node,
+                                  _analyst_graph(spec, analyst_factories[spec.key](), self.max_tool_rounds))
+            workflow.add_node("Screening Brief", _screening_brief)
+            workflow.add_node("Trader", create_trader(self.quick_thinking_llm))
+            workflow.add_node(
+                "Portfolio Manager",
+                create_portfolio_manager(self.deep_thinking_llm, screening_verification=True),
+            )
+            first_steps = [spec.agent_node for spec in plan.specs]
+            workflow.add_edge(START, "Macro Analyst")
+            for node in first_steps:
+                workflow.add_edge("Macro Analyst", node)
+            workflow.add_edge(first_steps, "Screening Brief")
+            workflow.add_edge("Screening Brief", "Trader")
+            workflow.add_edge("Trader", "Portfolio Manager")
+            workflow.add_edge("Portfolio Manager", END)
+            return workflow
 
         bull_researcher_node = create_bull_researcher(self.quick_thinking_llm)
         bear_researcher_node = create_bear_researcher(self.quick_thinking_llm)
