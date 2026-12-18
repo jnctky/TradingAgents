@@ -4,6 +4,8 @@
 > 上游 `TauricResearch/TradingAgents` 的 `main` 已到 **v1.0.3**，但 v1.0.0 起换成了 TypeScript 重写；本文描述的是本地仍在使用的 Python 多 Agent 图，不是 v1.x 产品。  
 > 图示源文件：[architecture-current.svg](assets/architecture-current.svg) · [PNG](assets/architecture-current.png)
 
+相关文档：[项目文档索引](README.md) · [本地 fork 定制](local-fork.md) · [上游同步记录](upstream-sync.md) · [测试](testing.md)
+
 ![TradingAgents 当前架构](assets/architecture-current.png)
 
 ---
