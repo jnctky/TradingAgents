@@ -68,10 +68,10 @@ def test_requested_end_never_exceeds_today(monkeypatch):
     calls = _patch_market(monkeypatch, {"NVDA": [100.0, 101.0, 102.0],
                                         "SPY": [400.0, 401.0, 402.0]})
 
-    settlement.fetch_returns("NVDA", "2026-11-09", today="2026-11-11")
+    settlement.fetch_returns("NVDA", "2026-11-09", today="2026-11-20")
 
     assert calls, "expected the market to be queried"
-    assert [end for _, _, end in calls] == ["2026-11-11", "2026-11-11"]
+    assert [end for _, _, end in calls] == ["2026-11-20", "2026-11-20"]
 
 
 def test_today_before_trade_date_stays_pending(monkeypatch):
@@ -100,7 +100,9 @@ def test_completed_window_still_settles(monkeypatch):
 
 def test_default_today_uses_the_current_date(monkeypatch):
     """Without an override the cap follows the clock, not a hard-coded date."""
-    calls = _patch_market(monkeypatch, {"NVDA": [100.0], "SPY": [400.0]})
+    monkeypatch.setattr(settlement, "_now", lambda: pd.Timestamp("2026-11-20 12:00", tz="UTC"))
+    calls = _patch_market(monkeypatch, {"NVDA": [100.0 + i for i in range(12)],
+                                        "SPY": [400.0 + i for i in range(12)]})
 
     settlement.fetch_returns("NVDA", "2026-11-09")
 

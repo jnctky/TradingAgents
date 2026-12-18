@@ -11,6 +11,7 @@ outcomes (a "Yes" at 0.76 means the market prices a 76% chance).
 """
 import json
 import logging
+import math
 from datetime import UTC, datetime
 
 import requests
@@ -116,7 +117,9 @@ def search_markets(
         markets.append({
             "question": m.get("question"),
             "outcome": outcomes[0] if outcomes else "Yes",
-            "probability": round(prob, 4),
+            # Keep sub-0.01% and near-certain odds intact; _odds() renders the
+            # significant digits instead of rounding 0.9999999 to 100%.
+            "probability": round(prob, 8),
             "volume_usd": int(volume) if isinstance(volume, (int, float)) else 0,
             "resolves": (m.get("endDate") or "")[:10] or None,
             # Percentage points, the unit a move in a probability is read in.
@@ -126,6 +129,20 @@ def search_markets(
             "slug": m.get("slug") or (m.get("events") or [{}])[0].get("slug"),
         })
     return markets
+
+def _odds(prob: float) -> str:
+    """A probability as a percentage; within 1% of 0 or 100 its distance from
+    there keeps two significant digits, so 0.05% is not 0% and 99.95% not 100%."""
+    def decimals(distance: float) -> int:
+        return 1 - math.floor(math.log10(distance))
+
+    if 0 < prob < 0.01:
+        percent = prob * 100
+        return f"{percent:.{decimals(percent)}f}".rstrip("0").rstrip(".") + "%"
+    if 0.99 < prob < 1:
+        distance = (1 - prob) * 100
+        return f"{100 - distance:.{decimals(distance)}f}".rstrip("0").rstrip(".") + "%"
+    return f"{prob:.0%}"
 
 
 def get_prediction_markets(topic: str, limit: int | None = None, as_of_date: str | None = None) -> str:
@@ -185,7 +202,7 @@ def get_prediction_markets(topic: str, limit: int | None = None, as_of_date: str
         wk = m["week_change_pp"]
         wk_str = f", 1-week {wk:+.1f}pp" if wk is not None else ""
         lines.append(
-            f"- **{m['question']}** — {m['outcome']} {m['probability']:.0%} "
+            f"- **{m['question']}** — {m['outcome']} {_odds(m['probability'])} "
             f"(${m['volume_usd']:,.0f} volume, resolves {m['resolves'] or ''}{wk_str})"
         )
 

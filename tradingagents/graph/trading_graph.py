@@ -341,6 +341,7 @@ class TradingAgentsGraph:
         rides with the instrument identity so every analyst reads the same
         numbers — and reads them as an entry reference, not as a close.
         """
+        trade_date = _validate_trade_date(trade_date)
         instrument_context = self.resolve_instrument_context(company_name, asset_type, trade_date)
         session_context = str(self.config.get("session_context") or "").strip()
         if session_context:
