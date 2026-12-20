@@ -69,13 +69,34 @@ MODES: dict[str, dict] = {
 }
 
 
-def verify_one(ticker: str, trade_date: str, horizon: str, mode: str) -> dict:
+def side_instruction(side: str) -> str:
+    if side == "sell":
+        return (
+            "Screening verification direction: SELL / SHORT (reverse opportunity). "
+            "The deterministic screener selected this name from a deliberately inverted short-side ranking "
+            "(weak momentum and relative strength, weak quality/growth, overvaluation versus sector, weak sector rotation). "
+            "Evaluate whether the evidence supports a bearish / short call. Focus on downside drivers, deterioration, "
+            "overvaluation, weak technical structure and what would invalidate the short thesis (short-squeeze risk). "
+            "Do not default to a long recommendation merely because the stock is a well-known company. "
+            "Use the normal rating scale with its bearish meaning: Sell = strong conviction to short or exit; "
+            "Underweight = bearish / trim; Hold = balanced or insufficient edge; Buy/Overweight only if the bear case "
+            "is clearly invalidated."
+        )
+    return (
+        "Screening verification direction: BUY / LONG. "
+        "The deterministic screener selected this name from a long-side ranking (momentum, quality, valuation, sector). "
+        "Evaluate whether the evidence supports a long entry; assess upside drivers, valuation and invalidation risk."
+    )
+
+
+def verify_one(ticker: str, trade_date: str, horizon: str, mode: str, side: str = "buy") -> dict:
     mode_cfg = MODES[mode]
     stats = StatsCallbackHandler()
     started = time.time()
     payload: dict = {
         "ticker": ticker,
         "mode": mode,
+        "side": side,
         "status": "failed",
         "rating": None,
         "target_price": None,
@@ -96,7 +117,8 @@ def verify_one(ticker: str, trade_date: str, horizon: str, mode: str) -> dict:
         config["screening_verification"] = mode_cfg["screening_verification"]
         config["structured_fallback"] = mode_cfg["structured_fallback"]
         config["checkpoint_enabled"] = False
-        config["session_context"] = ""
+        config["session_context"] = side_instruction(side)
+        config["screening_side"] = side
         config["prior_call"] = ""
         graph = TradingAgentsGraph(
             mode_cfg["analysts"], config=config, debug=False, callbacks=[stats],
@@ -137,6 +159,7 @@ def main() -> int:
     parser.add_argument("--date", required=True, help="analysis date YYYY-MM-DD")
     parser.add_argument("--horizon", default="swing")
     parser.add_argument("--mode", choices=tuple(MODES), default="fastest")
+    parser.add_argument("--side", choices=("buy", "sell"), default="buy")
     parser.add_argument("--out", required=True, help="verification JSON path")
     args = parser.parse_args()
 
@@ -144,11 +167,12 @@ def main() -> int:
     started = time.time()
     results = []
     for ticker in tickers:
-        result = verify_one(ticker, args.date, args.horizon, args.mode)
+        result = verify_one(ticker, args.date, args.horizon, args.mode, args.side)
         results.append(result)
         print(json.dumps(result, ensure_ascii=True), flush=True)
     output = {
         "mode": args.mode,
+        "side": args.side,
         "date": args.date,
         "horizon": args.horizon,
         "candidates": tickers,
