@@ -877,9 +877,11 @@ def _run_one(ticker: str, trade_date: str, analysts: list[str], out_path: str,
 
         tape = read_market_tape()
         payload["index_futures"] = tape_row_fields(tape)
-        config["session_context"] = "\n".join(
+        user_prompt = os.environ.get("TRADINGAGENTS_USER_PROMPT", "").strip()
+        config["session_context"] = "\n\n".join(
             block for block in (render_index_futures(tape),
-                                render_extended_session(session_snapshot)) if block)
+                                render_extended_session(session_snapshot),
+                                user_prompt) if block)
         # 同一 session 里这只标的上一轮的结论（重跑才有）。数据没变却翻向，
         # 是这轮 5 只里出现两次的失效模式：组合经理必须看到它。
         prior = _prior_call(trade_date, code, ticker, slot)

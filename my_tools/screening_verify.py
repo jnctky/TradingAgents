@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -70,8 +71,12 @@ MODES: dict[str, dict] = {
 
 
 def side_instruction(side: str) -> str:
-    if side == "sell":
-        return (
+    env_key = "TRADINGAGENTS_SCREENING_SELL_PROMPT" if side == "sell" else "TRADINGAGENTS_SCREENING_BUY_PROMPT"
+    override = os.environ.get(env_key, "").strip()
+    if override:
+        base = override
+    elif side == "sell":
+        base = (
             "Screening verification direction: SELL / SHORT (reverse opportunity). "
             "The deterministic screener selected this name from a deliberately inverted short-side ranking "
             "(weak momentum and relative strength, weak quality/growth, overvaluation versus sector, weak sector rotation). "
@@ -82,11 +87,14 @@ def side_instruction(side: str) -> str:
             "Underweight = bearish / trim; Hold = balanced or insufficient edge; Buy/Overweight only if the bear case "
             "is clearly invalidated."
         )
-    return (
-        "Screening verification direction: BUY / LONG. "
-        "The deterministic screener selected this name from a long-side ranking (momentum, quality, valuation, sector). "
-        "Evaluate whether the evidence supports a long entry; assess upside drivers, valuation and invalidation risk."
-    )
+    else:
+        base = (
+            "Screening verification direction: BUY / LONG. "
+            "The deterministic screener selected this name from a long-side ranking (momentum, quality, valuation, sector). "
+            "Evaluate whether the evidence supports a long entry; assess upside drivers, valuation and invalidation risk."
+        )
+    user_prompt = os.environ.get("TRADINGAGENTS_USER_PROMPT", "").strip()
+    return base + ("\n\n" + user_prompt if user_prompt else "")
 
 
 def verify_one(ticker: str, trade_date: str, horizon: str, mode: str, side: str = "buy") -> dict:
