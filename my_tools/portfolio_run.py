@@ -125,8 +125,25 @@ def _ensure_ark_api_key() -> None:
 _ensure_ark_api_key()
 
 
+def _ensure_minimax_cn_api_key() -> None:
+    """MINIMAX_CN_API_KEY 只存在系统环境变量；子进程未继承时从注册表补一次。"""
+    if os.environ.get("MINIMAX_CN_API_KEY"):
+        return
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            value, _ = winreg.QueryValueEx(key, "MINIMAX_CN_API_KEY")
+        if value:
+            os.environ["MINIMAX_CN_API_KEY"] = value
+    except OSError:
+        pass  # 注册表也没有：客户端会在调用时给出明确报错
+
+
+_ensure_minimax_cn_api_key()
+
+
 def _ensure_ark_direct() -> None:
-    """把 Ark 端点强制加入 NO_PROXY，保证 LLM 调用不走代理。
+    """把 Ark / MiniMax 端点强制加入 NO_PROXY，保证 LLM 调用不走代理。
 
     .env 的 NO_PROXY 会被 load_dotenv 的"不覆盖已有变量"规则跳过：批次通常
     由 OpenAlice 后端/计划任务拉起，注入的 NO_PROXY 只含 MiniMax 域名。缺
@@ -134,11 +151,13 @@ def _ensure_ark_direct() -> None:
     单只必然顶爆 15 分钟上限（2026-11-18 WDC/QCOM 停滞的根因）。这里在
     进程级强制合并，无论谁注入的代理变量都生效。
     """
-    ark_hosts = "ark.cn-beijing.volces.com,.volces.com"
+    llm_hosts = ("ark.cn-beijing.volces.com", ".volces.com", "api.minimax.cn", ".minimax.cn")
     for var in ("NO_PROXY", "no_proxy"):
         current = os.environ.get(var, "")
-        if ".volces.com" not in current:
-            os.environ[var] = f"{current},{ark_hosts}" if current else ark_hosts
+        for host in llm_hosts:
+            if host not in current:
+                current = f"{current},{host}" if current else host
+        os.environ[var] = current
 
 
 _ensure_ark_direct()
