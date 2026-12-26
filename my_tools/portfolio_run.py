@@ -2198,14 +2198,22 @@ class _BatchLock:
             pass
 
 
-def session_already_done(trade_date: str, code: str, slot: str) -> int | None:
+def session_already_done(trade_date: str, code: str, slot: str,
+                         expected: list[str] | None = None) -> int | None:
     """该场次当天是否已完整跑完；返回完成只数，未完成返回 None。
 
     2026-11-13 AtLogOn 补偿触发上线后，每次登录都会唤起两场任务：昨晚 20:30
     跑过的盘前、今早 06:30 跑过的盘后都必须在这里被拦下，否则每登录一次就
     烧一轮模型钱。``aborted_preflight`` 的文件里 results 为空——那正是要补跑
     的缺口，不能算完成。
+
+    2026-12-24 修复：必须传入 ``expected``（本次应覆盖的标的集合）并逐一核对，
+    不能只看 decisions 文件里已有的行 ``done == len(rows)``。之前先单跑一只
+    BTC（文件里只有 1 行 done）后，整场批次误判「1 只全部完成」直接跳过，
+    导致 25 只自选一只都没跑却退出码 0。
     """
+    if not expected:
+        return None
     path = decisions_path(trade_date, code, slot)
     if not path.exists():
         return None
@@ -2215,8 +2223,13 @@ def session_already_done(trade_date: str, code: str, slot: str) -> int | None:
         return None
     if not rows:
         return None
-    done = [r for r in rows.values() if r.get("status") == "done"]
-    return len(done) if len(done) == len(rows) else None
+    done = [
+        t for t in expected
+        if isinstance(rows.get(t), dict)
+        and rows[t].get("status") == "done"
+        and rows[t].get("rating")
+    ]
+    return len(done) if len(done) == len(expected) else None
 
 
 def main() -> int:
@@ -2347,20 +2360,26 @@ def _main_impl() -> int:
     # 周六早上复盘过。盘前同理：AtLogOn 补偿触发会在每次登录都唤起两场，
     # 昨晚 20:30 已跑完的盘前必须在这里被拦下。无新收盘/已完成就没有新结论，
     # 跳过并说明，绝不重复烧一轮模型。
+    profile = args.profile or defaults["profile"]
+    scope = args.scope or defaults["scope"]
+    only = [t.strip().upper() for t in args.only.split(",")] if args.only else None
     if not args.force and not args.report_only and not args.only:
-        done = session_already_done(args.date, code, slot)
+        # 只有明确知道「应跑哪些标的」时才允许整场跳过：
+        # scope == 'all' 时核对 manifest 里的全部自选标的；scope == 'triggers'
+        # 的触发名单要扫描后才知道，交给 run_batch 的逐只 --resume 去重处理，
+        # 绝不能因为文件里零星几只已完成就整场跳过。
+        expected = ([w["symbol"].strip().upper() for w in read_watchlist()]
+                    if scope == "all" else None)
+        done = session_already_done(args.date, code, slot, expected=expected)
         if done:
             where = "盘前" if slot == "pre" else "盘后"
-            print(f"[skip] {args.date} {where}场已跑过（{done} 只全部完成），"
+            print(f"[skip] {args.date} {where}场 {done}/{len(expected or [])} 只自选标的已全部完成，"
                   f"本次不重复跑。要重出日报用 --report-only，"
                   f"要改写结论用 --force。")
             return 0
-    profile = args.profile or defaults["profile"]
-    scope = args.scope or defaults["scope"]
     concurrency = args.concurrency if args.concurrency is not None else defaults["concurrency"]
     analysts = ([a.strip() for a in args.analysts.split(",") if a.strip()]
                 if args.analysts else analysts_for(profile))
-    only = [t.strip().upper() for t in args.only.split(",")] if args.only else None
     # A hand-picked batch must not be truncated to the daily default: the
     # caller named exactly the tickers they want analysed.
     limit = (args.limit if args.limit is not None
